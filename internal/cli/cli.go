@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -128,12 +129,14 @@ func runInit(ctx context.Context, args []string, stdout, stderr io.Writer) error
 
 	if *localPort > 0 {
 		cfg.LocalPort = *localPort
+	} else if !exists || (!daemon.HealthCheck(ctx, cfg.LocalPort) && !isLocalPortFree(cfg.LocalPort)) {
+		cfg.LocalPort = chooseLocalPort(ctx, cfg.LocalPort)
 	}
 	if *httpsPort > 0 {
 		cfg.HTTPSPort = *httpsPort
-	} else if !exists {
+	} else {
 		entries, _ := tailscale.GetServeEntries(ctx)
-		cfg.HTTPSPort = tailscale.ChooseHTTPSPort(entries, config.DefaultHTTPSPort, cfg.LocalPort)
+		cfg.HTTPSPort = tailscale.ChooseHTTPSPort(entries, cfg.LocalPort, cfg.LocalPort)
 	}
 	if *keep > 0 {
 		cfg.KeepReleases = *keep
@@ -690,6 +693,27 @@ func printJSON(w io.Writer, v any) error {
 	}
 	_, err = fmt.Fprintln(w, string(data))
 	return err
+}
+
+func isLocalPortFree(port int) bool {
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		return false
+	}
+	_ = ln.Close()
+	return true
+}
+
+func chooseLocalPort(ctx context.Context, preferred int) int {
+	if preferred <= 0 {
+		preferred = config.DefaultLocalPort
+	}
+	for port := preferred; port < preferred+100; port++ {
+		if daemon.HealthCheck(ctx, port) || isLocalPortFree(port) {
+			return port
+		}
+	}
+	return preferred
 }
 
 // reorderArgs moves flags before positional arguments so Go's flag.FlagSet accepts flags anywhere.

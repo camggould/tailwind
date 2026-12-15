@@ -74,7 +74,7 @@ func (s *Server) baseURLForRequest(r *http.Request) string {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "service": "tailwind"})
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
