@@ -1,0 +1,6 @@
+/bin/
+/tailwind
+*.ipa
+*.xcarchive
+.DS_Store
+coverage.out
