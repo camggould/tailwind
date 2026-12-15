@@ -1,74 +1,108 @@
-# Tailwind
+<div align="center">
 
-**Deploy signed iOS builds from your Mac to your iPhone over Tailscale — no TestFlight waits, no extra iOS app, no App Store Connect API keys.**
+<img src="assets/icon.svg" alt="Tailwind" width="76" height="76" />
 
-Tailwind is a single-binary macOS CLI and background daemon that takes a pre-built `.ipa` (or `.xcarchive`) and handles delivery: silent zero-tap install over local Wi-Fi when your iPhone is nearby, and 1-tap Safari over-the-air (`itms-services://`) install over Tailscale HTTPS from anywhere (5G, work Wi-Fi, travel).
+# tailwind
 
-Tailwind does **not** own git or Xcode builds. You, your CI, or your coding agent build whatever commit you want, then hand the `.ipa` to `tailwind push`.
+**Deploy signed iOS builds from your Mac to your iPhone over Tailscale — no TestFlight waits, no companion app, no App Store Connect keys.**
+
+[![CI](https://github.com/camggould/tailwind/actions/workflows/ci.yml/badge.svg)](https://github.com/camggould/tailwind/actions/workflows/ci.yml)
+[![Go](https://img.shields.io/badge/Go-1.24%2B-00ADD8?logo=go&logoColor=white)](go.mod)
+[![macOS](https://img.shields.io/badge/macOS-LaunchAgent-111114?logo=apple&logoColor=white)](#quickstart)
+[![Zero Dependencies](https://img.shields.io/badge/dependencies-0-16A34A)](go.mod)
+[![License: MIT](https://img.shields.io/badge/License-MIT-0A84FF.svg)](LICENSE)
+
+[Quickstart](#quickstart) · [How It Works](#how-it-works) · [Build Recipe](#building-a-signed-ipa) · [Coding Agents](#using-with-coding-agents) · [CLI & HTTP API](#cli-reference) · [Troubleshooting](#troubleshooting)
+
+</div>
+
+---
+
+```console
+$ tailwind push ./build/MyApp.ipa --commit "$(git rev-parse --short HEAD)" --notes "Fix onboarding"
+Published MyApp v1.4.0 (42) [20261215-140211-a1b2c3d-9f4e]
+Bundle ID:   com.example.myapp (ad-hoc)
+LAN install: device unavailable on LAN; ready via Tailscale OTA
+Safari page: https://my-mac.tail1234.ts.net:8787/apps/myapp
+```
+
+Tailwind is a single-binary macOS CLI and background daemon that takes any pre-built `.ipa` (or `.xcarchive`) and handles delivery: silent install via `devicectl` when your iPhone is on local Wi-Fi, and 1-tap Safari over-the-air (`itms-services://`) install over Tailscale HTTPS from anywhere on 5G or work Wi-Fi.
 
 ## How It Works
 
 ```mermaid
 flowchart LR
-    Build["Any Build Tool / Agent<br/>(xcodebuild, Fastlane, CI)"] -->|"tailwind push App.ipa"| TW["Tailwind CLI + Daemon<br/>(127.0.0.1:8787)"]
-    TW --> Store["Release Store<br/>~/.local/share/tailwind/releases"]
-    TW -->|"On Home Wi-Fi / USB"| LAN["xcrun devicectl<br/>(0-tap silent install)"]
-    TW -->|"Anywhere (5G / Work Wi-Fi)"| TS["tailscale serve HTTPS<br/>(Let's Encrypt TLS, tailnet-only)"]
-    TS --> Safari["iPhone Safari<br/>1-tap itms-services:// Install + Rollback"]
+    Build["Any Build Tool / Agent<br/>xcodebuild · Fastlane · CI"] -->|"tailwind push App.ipa"| TW["Tailwind Daemon<br/>127.0.0.1:8787"]
+    TW --> Store["Release Store<br/>~/.local/share/tailwind"]
+    TW -->|"Home Wi-Fi / USB"| LAN["xcrun devicectl<br/>0-tap install"]
+    TW -->|"5G / Work Wi-Fi / Travel"| TS["tailscale serve HTTPS<br/>Let's Encrypt TLS · tailnet-only"]
+    TS --> Safari["iPhone Safari<br/>1-tap Install + Rollback"]
 ```
 
 1. **Inspect:** Reads `Info.plist` and `embedded.mobileprovision` directly from the `.ipa` and warns if the profile is App Store-only, expired, or missing your device UDID.
-2. **Deliver locally when home:** Wakes the CoreDevice tunnel (`xcrun devicectl`) and installs silently when your paired iPhone is on LAN or USB.
-3. **Publish remotely everywhere:** Serves `manifest.plist` (`application/xml`, `Cache-Control: no-store`), byte-range `.ipa` downloads, and a mobile-first Safari install/rollback page over Tailscale's private HTTPS certificate.
+2. **Install locally when nearby:** Wakes the CoreDevice wireless tunnel (`xcrun devicectl`) and installs silently when your paired iPhone is reachable on LAN or USB.
+3. **Publish remotely everywhere:** Serves Apple's `manifest.plist`, byte-range `.ipa` downloads, and a dark/light mobile Safari page with 1-tap install and release rollback over Tailscale's private HTTPS certificate.
 
 ## Why Tailwind
 
 | | Xcode Wireless (`devicectl`) | TestFlight | Tailwind |
 |---|---|---|---|
-| **Works off home Wi-Fi (5G / work)** | No (mDNS / link-local only) | Yes | Yes (Tailscale L3 HTTPS) |
-| **Deploy time after `.ipa` exists** | Seconds | 5–15 min processing | Instant |
-| **App Store Connect keys / auth** | None | Required (expires / 2FA) | None |
-| **Extra iOS companion app** | None | TestFlight app | None (native Safari OTA) |
-| **Rollback to previous builds** | Manual rebuild | Manual | 1 tap on Safari page |
-| **Coding-agent friendly** | Fails off LAN | Slow & brittle | Single `--json` command or HTTP POST |
+| **Works off home Wi-Fi (5G / work)** | No (mDNS / link-local only) | Yes | **Yes** (Tailscale L3 HTTPS) |
+| **Time from `.ipa` to phone** | Seconds | 5–15 min processing | **Instant** |
+| **App Store Connect keys / 2FA** | None | Required | **None** |
+| **Extra iOS app to maintain** | None | TestFlight | **None** (native Safari OTA) |
+| **Rollback to older builds** | Manual rebuild | Manual | **1 tap** on Safari page |
+| **Coding-agent friendly** | Fails off LAN | Slow & brittle | **Single `--json` call or HTTP POST** |
 
 ## Quickstart
 
-**Prerequisites:** macOS with Xcode Command Line Tools, Go 1.24+, and [Tailscale](https://tailscale.com) with **MagicDNS** and **HTTPS Certificates** enabled in your tailnet admin settings.
+**Requirements:** macOS, Xcode Command Line Tools, Go 1.24+, and [Tailscale](https://tailscale.com) with **MagicDNS** and **HTTPS Certificates** enabled in your tailnet admin console.
 
 ```bash
-# 1. Build and install the binary (~/.local/bin/tailwind)
-git clone https://github.com/camggould/tailwind.git && cd tailwind
-make install
+# 1. Install
+go install github.com/camggould/tailwind/cmd/tailwind@latest
 
-# 2. Detect your Tailscale MagicDNS host, configure tailscale serve, and start the LaunchAgent
+# 2. Detect MagicDNS, configure tailscale serve, and install the LaunchAgent
 tailwind init
 tailwind daemon install
 
 # 3. Push any signed Ad-Hoc or Development .ipa
-tailwind push ./build/MyApp.ipa --commit "$(git rev-parse --short HEAD)" --notes "Fix onboarding"
+tailwind push ./build/MyApp.ipa
 ```
 
-Open the printed Tailscale HTTPS URL on your iPhone in Safari and tap **Install**.
-
-## Building a Signed `.ipa` and Pushing
-
-Tailwind is artifact-first so it works with any project layout. A minimal 3-step `xcodebuild` recipe:
+<details>
+<summary>Or build from source (~/.local/bin/tailwind)</summary>
 
 ```bash
-# 1. Archive for iOS
+git clone https://github.com/camggould/tailwind.git && cd tailwind
+make install
+```
+
+</details>
+
+Open the printed Tailscale HTTPS URL in Safari on your iPhone and tap **Install**.
+
+## Building a Signed `.ipa`
+
+Tailwind stays out of git and Xcode so it works with any repo, branch, or build tool. Minimal 3-step `xcodebuild` recipe:
+
+```bash
+# 1. Archive
 xcodebuild -project MyApp.xcodeproj -scheme MyApp -configuration Release \
   -destination 'generic/platform=iOS' -archivePath ./build/MyApp.xcarchive -allowProvisioningUpdates archive
 
-# 2. Export a signed Ad-Hoc .ipa (requires ExportOptions.plist with method = release-testing)
+# 2. Export signed Ad-Hoc .ipa (method = release-testing)
 xcodebuild -exportArchive -archivePath ./build/MyApp.xcarchive \
   -exportOptionsPlist ./ExportOptions.plist -exportPath ./build/export -allowProvisioningUpdates
 
-# 3. Publish to your phone
+# 3. Deploy
 tailwind push ./build/export/MyApp.ipa --app myapp --commit "$(git rev-parse --short HEAD)" --json
 ```
 
-Minimal `ExportOptions.plist` for OTA installs (`release-testing` is Xcode's modern name for Ad-Hoc; `development` also works):
+> **Tip:** Passing a `.xcarchive` directly (`tailwind push ./build/MyApp.xcarchive`) automatically exports a temporary `release-testing` `.ipa` using the archive's embedded Team ID.
+
+<details>
+<summary>Minimal <code>ExportOptions.plist</code> for OTA installs</summary>
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -84,19 +118,20 @@ Minimal `ExportOptions.plist` for OTA installs (`release-testing` is Xcode's mod
 </plist>
 ```
 
-> You can also pass a `.xcarchive` directly (`tailwind push ./build/MyApp.xcarchive`), and Tailwind will export a temporary `release-testing` `.ipa` using the archive's embedded Team ID.
+</details>
 
 ## Using with Coding Agents
 
-Paste these two lines into your repo's `AGENTS.md` or `CLAUDE.md`:
+Drop these two lines into your repo's `AGENTS.md` or `CLAUDE.md`:
 
 ```markdown
-To deploy an iOS build to the user's iPhone, archive and export a signed `release-testing` `.ipa`, then run:
+To deploy an iOS build to the user's iPhone, export a signed `release-testing` `.ipa` and run:
 `tailwind push <path/to/App.ipa> --app <slug> --commit "$(git rev-parse --short HEAD)" --branch "$(git branch --show-current)" --notes "<short summary>" --json`
-Share `page_url` from the JSON output with the user (or note `lan_installed: true` if installed silently over Wi-Fi).
+Share `page_url` from the JSON output with the user (or note `lan_installed: true` if installed over Wi-Fi).
 ```
 
-Example `--json` output:
+<details>
+<summary>Sample <code>--json</code> output</summary>
 
 ```json
 {
@@ -112,48 +147,48 @@ Example `--json` output:
   "page_url": "https://my-mac.tail1234.ts.net:8787/apps/myapp",
   "manifest_url": "https://my-mac.tail1234.ts.net:8787/apps/myapp/releases/20261215-140211-a1b2c3d-9f4e/manifest.plist",
   "ipa_url": "https://my-mac.tail1234.ts.net:8787/apps/myapp/releases/20261215-140211-a1b2c3d-9f4e/app.ipa",
-  "install_url": "itms-services://?action=download-manifest&url=https%3A%2F%2F...",
+  "install_url": "itms-services://?action=download-manifest&url=https%3A%2F%2Fmy-mac.tail1234.ts.net%3A8787%2Fapps%2Fmyapp%2Freleases%2F20261215-140211-a1b2c3d-9f4e%2Fmanifest.plist",
   "lan_installed": false,
   "lan_status": "device unavailable on LAN; ready via Tailscale OTA"
 }
 ```
 
+</details>
+
 ## CLI Reference
 
-| Command | Description |
+| Command | Purpose |
 |---|---|
-| `tailwind init [--https-port N] [--local-port N] [--device UDID] [--keep N] [--no-serve]` | Detect Tailscale MagicDNS host, pick a free HTTPS port, save config, and set up `tailscale serve`. |
-| `tailwind push <App.ipa\|.xcarchive> [--app slug] [--name title] [--commit sha] [--branch name] [--notes text] [--device udid] [--ota-only] [--keep N] [--notify-cmd cmd] [--webhook-url url] [--json]` | Inspect, store, prune, optionally LAN-install, fire hooks, and publish a release. |
-| `tailwind apps [--json]` | List published apps and latest release versions. |
-| `tailwind releases <slug> [--json]` | List stored releases for an app (newest first). |
-| `tailwind remove <slug> [--release <id>]` | Delete an app or a single release. |
-| `tailwind status [--app slug] [--json]` | Show daemon health, Tailscale URL, and app install URLs. |
-| `tailwind devices [--json]` | List paired physical iOS devices via `xcrun devicectl`. |
-| `tailwind daemon <run\|install\|uninstall\|restart\|status\|logs>` | Run foreground server or manage `~/Library/LaunchAgents/io.tailwind.daemon.plist`. |
-| `tailwind serve <setup\|status\|off>` | Configure, inspect, or disable Tailwind's single `tailscale serve` HTTPS port. |
-| `tailwind doctor` | Check config, Tailscale status, `tailscale serve`, daemon health, and macOS tools. |
+| `tailwind init [--https-port N] [--local-port N] [--device UDID] [--keep N] [--no-serve]` | Detect Tailscale MagicDNS, pick free local/HTTPS ports, write config, configure `tailscale serve` |
+| `tailwind push <App.ipa\|.xcarchive> [--app slug] [--name title] [--commit sha] [--branch name] [--notes text] [--device udid] [--ota-only] [--keep N] [--notify-cmd cmd] [--webhook-url url] [--json]` | Inspect, store, prune, optionally LAN-install, fire hooks, and publish OTA |
+| `tailwind apps [--json]` | List published apps and latest versions |
+| `tailwind releases <slug> [--json]` | List release history for an app (newest first) |
+| `tailwind remove <slug> [--release id]` | Delete an app or a single release |
+| `tailwind status [--app slug] [--json]` | Show daemon health, Tailscale URL, and app links |
+| `tailwind devices [--json]` | List paired physical iOS devices via `xcrun devicectl` |
+| `tailwind daemon <run\|install\|uninstall\|restart\|status\|logs>` | Run foreground server or manage `~/Library/LaunchAgents/io.tailwind.daemon.plist` |
+| `tailwind serve <setup\|status\|off>` | Manage only Tailwind's `tailscale serve` HTTPS port |
+| `tailwind doctor` | Verify config, Tailscale, `tailscale serve`, daemon, and macOS tools |
 
 ## HTTP API
 
-The local daemon binds strictly to `127.0.0.1:<local_port>` (default `8787`) and is exposed privately to your tailnet via `tailscale serve`:
+The daemon binds strictly to `127.0.0.1:<local_port>` and is exposed only to your tailnet via `tailscale serve`:
 
-| Method & Path | Purpose |
+| Endpoint | Purpose |
 |---|---|
-| `GET /` | Mobile-first Safari dashboard listing all apps |
-| `GET /apps/<slug>` | Safari install page with 1-tap `itms-services://` CTA, notes, warnings, and rollback history |
-| `GET /apps/<slug>/manifest.plist` | Latest release Apple OTA manifest (`application/xml`, `Cache-Control: no-store`) |
-| `GET /apps/<slug>/app.ipa` | Latest release `.ipa` (`Accept-Ranges: bytes`, `Range` / `206`, `Content-Length`) |
-| `GET /apps/<slug>/releases/<id>/manifest.plist` | Pinned release manifest (used for rollback and cache-busting) |
-| `GET /apps/<slug>/releases/<id>/app.ipa` | Pinned release `.ipa` |
-| `GET /api/status` | Daemon, Tailscale URL, and app summary JSON |
-| `GET /api/apps/<slug>/releases` | Release history JSON |
-| `POST /api/apps/<slug>/releases` | Publish via `multipart/form-data` (`file`), raw `.ipa` body + query params, or JSON `{"path":"/abs/App.ipa"}` |
-| `DELETE /api/apps/<slug>/releases/<id>` | Delete a release |
-| `GET /healthz` | Health check (`{"ok":true}`) |
+| `GET /` · `GET /apps/<slug>` | Mobile-first dark/light Safari dashboard & 1-tap install/rollback page |
+| `GET /apps/<slug>/manifest.plist` | Latest Apple OTA manifest (`application/xml`, `Cache-Control: no-store`) |
+| `GET /apps/<slug>/app.ipa` | Latest `.ipa` with `Content-Length`, `Accept-Ranges: bytes`, and `206` range support |
+| `GET /apps/<slug>/releases/<id>/{manifest.plist,app.ipa}` | Pinned release manifest & binary for rollback and cache-busting |
+| `GET /api/status` · `GET /api/apps/<slug>/releases` | Daemon status and release history JSON |
+| `POST /api/apps/<slug>/releases` | Publish via `multipart/form-data` (`file`), raw `.ipa` body, or JSON `{"path":"/abs/App.ipa"}` |
+| `DELETE /api/apps/<slug>/releases/<id>` | Delete a stored release |
+| `GET /healthz` | Health probe (`{"ok":true,"service":"tailwind"}`) |
 
-## Configuration & Hooks
+<details>
+<summary>Configuration (<code>~/.config/tailwind/config.json</code>) & Post-Push Hooks</summary>
 
-User config lives at `~/.config/tailwind/config.json` and artifacts live at `~/.local/share/tailwind/releases/`:
+User config lives in `~/.config/tailwind/config.json` and release artifacts live in `~/.local/share/tailwind/releases/`:
 
 ```json
 {
@@ -173,21 +208,29 @@ User config lives at `~/.config/tailwind/config.json` and artifacts live at `~/.
 }
 ```
 
-### Post-Push Hooks
-
-Pass `--notify-cmd` / `--webhook-url` (or set them in `config.json`) to trigger notifications (ntfy, Pushover, Slack, iMessage, etc.) after each push.
-
-`notify_cmd` runs via `/bin/sh -c` with these environment variables:
+Pass `--notify-cmd` (e.g. `curl -d "$TAILWIND_PAGE_URL" ntfy.sh/my-topic`) or `--webhook-url` to send push notifications after each release. `notify_cmd` runs via `/bin/sh -c` with:
 
 `TAILWIND_APP`, `TAILWIND_RELEASE_ID`, `TAILWIND_BUNDLE_ID`, `TAILWIND_VERSION`, `TAILWIND_BUILD`, `TAILWIND_SHA`, `TAILWIND_BRANCH`, `TAILWIND_NOTES`, `TAILWIND_PAGE_URL`, `TAILWIND_MANIFEST_URL`, `TAILWIND_IPA_URL`, `TAILWIND_INSTALL_URL`, `TAILWIND_LAN_INSTALLED`.
 
+</details>
+
+## Security & Privacy
+
+| Surface | Behavior |
+|---|---|
+| **Network exposure** | Daemon binds only to `127.0.0.1`; `tailscale serve` exposes HTTPS strictly inside your private tailnet (never Tailscale Funnel). |
+| **TLS certificates** | Apple-trusted Let's Encrypt certificate provisioned automatically by Tailscale for your MagicDNS host. |
+| **Credentials & cloud** | Zero external services, zero analytics, zero App Store Connect keys; all state stays in `~/.config/tailwind` and `~/.local/share/tailwind`. |
+
 ## Troubleshooting
 
-- **"Unable to install" on iPhone:** Check `tailwind push` warnings. Your `.ipa` must be signed with an **Ad-Hoc (`release-testing`)** or **Development** profile that includes your iPhone's UDID — App Store profiles cannot install over-the-air.
-- **Safari says cannot connect to server:** Confirm Tailscale is connected on both Mac and iPhone, MagicDNS + HTTPS Certificates are enabled in Tailscale Admin, and run `tailwind doctor`.
-- **iOS Developer Mode prompt:** On first sideloaded install, enable **Settings → Privacy & Security → Developer Mode** on your iPhone.
-- **Port conflict with existing `tailscale serve` services:** `tailwind init` automatically skips ports already claimed by `tailscale serve` (such as `443` or `8443`), and `tailwind serve off` only removes Tailwind's configured port.
+| Symptom | Fix |
+|---|---|
+| **"Unable to install" on iPhone** | Export with `release-testing` (Ad-Hoc) or `development` — never App Store — and confirm your iPhone UDID is in the profile (`tailwind push` warns automatically). |
+| **Safari can't connect** | Verify Tailscale is connected on both Mac and iPhone, MagicDNS + HTTPS Certificates are enabled, and run `tailwind doctor`. |
+| **Developer Mode required** | Enable **Settings → Privacy & Security → Developer Mode** on your iPhone on first sideloaded install. |
+| **Port already in use** | `tailwind init` skips occupied local and `tailscale serve` ports automatically; `tailwind serve off` removes only Tailwind's port. |
 
 ## License
 
-MIT
+[MIT](LICENSE) © 2026 Cameron Gould
